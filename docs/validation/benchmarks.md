@@ -49,6 +49,8 @@ The table below is generated from `docs/validation/model_status.yaml`; edit that
 <!-- END GENERATED -->
 ### 2.2 Non-Verified Models
 
+Forecast evaluation (`analysis/forecast_evaluation.py`): CRPS, pinball, ACE, PIPS, Diebold--Mariano, Clark--West, Giacomini--White and the Model Confidence Set are checked on synthetic panels against closed-form values and known rejection behaviour (`tests/test_models/test_forecast_evaluation.py`). A recorded cross-language reference row is not yet available; one is to be recorded from a Julia forecasting package on a host with Julia installed and added here.
+
 #### 2.2.1 Known Issues (strict `xfail`)
 
 | Model | Cause | Reference |
