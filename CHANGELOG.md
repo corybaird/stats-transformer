@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Forecast evaluation of pre-computed panels** (`analysis/forecast_evaluation.py`): `ForecastPanel` container (`obs`, `pred`, optional `id`, optional `prob`, `slice_dates`, `from_dataframe`); metrics `pinball`, `crps` (twice the mean pinball loss), `mae`, `rmse`, `coverage`, `ace`, `pips`; tests `diebold_mariano` (HAC lag `h-1`), `clark_west`, `giacomini_white`, `model_confidence_set` (seeded block bootstrap); `score_panels` for a tidy `(method, metric, level, value)` frame. Functions take arrays, not a fitted model, so any method's forecasts are scored on the same footing.
+
+### Added
+
 - **Local projection extensions** (#164): three `LocalProjectionsModel` subclasses in `src/stats_transformer/models/timeseries/reduced_form/lp_extensions.py`; new `model_type` values `lp_state`, `smooth_lp`, `quantile_lp`.
   - `StateDependentLPModel` (`lp_state`): every regressor (constants, shock, controls, lag blocks) interacted with regime weights from a transition variable, either a `"threshold"` step (`threshold`, default) or a smooth `"logistic"` transition (`gamma`, `center`); regime-1 and regime-2 IRFs are estimated jointly and returned as `irf_regime1_df`, `irf_regime2_df` and a stacked `irf_df`; a transition variable leaving a regime empty raises `ValueError`. Tested against a threshold DGP with known regime coefficients (`tests/test_models/test_lp_extensions.py`, simulated data).
   - `SmoothLPModel` (`smooth_lp`): all horizons estimated simultaneously from a polynomial basis with a second-difference penalty on the IRF across horizons; `penalty_lambda=None` (default) selects the penalty by generalized cross-validation over `np.logspace(-3, 5, 33)` (`selected_lambda`), and horizon-specific intercepts stay unpenalized.

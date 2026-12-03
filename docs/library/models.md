@@ -454,4 +454,7 @@ The three local-projection extensions in §7.5–§7.7 are `LocalProjectionsMode
 | `VARLagSelector` | `src/stats_transformer/models/timeseries/reduced_form/lag_selection.py` | Information criteria evaluation across lag orders ($AIC, HQ, SC/BIC, FPE$) |
 | `VARForecaster` | `src/stats_transformer/models/timeseries/reduced_form/forecasting.py` | Iterative and direct multi-step point forecasting with analytical confidence intervals |
 | `ForecastEvaluator` | `src/stats_transformer/models/timeseries/utilities.py` | Out-of-sample RMSE, MAE, and directional forecast evaluation |
+| `ForecastPanel`, `pinball`, `crps`, `mae`, `rmse`, `coverage`, `ace`, `pips` | `src/stats_transformer/models/timeseries/analysis/forecast_evaluation.py` | Score pre-computed point and quantile forecast panels without refitting; CRPS is twice the mean pinball loss over the evaluated levels |
+| `diebold_mariano`, `clark_west`, `giacomini_white`, `model_confidence_set` | `src/stats_transformer/models/timeseries/analysis/forecast_evaluation.py` | Equal-accuracy tests (HAC lag `h-1`), nested-model adjustment, conditional predictive ability, and the Hansen--Lunde--Nason MCS with a seeded block bootstrap |
+| `score_panels` | `src/stats_transformer/models/timeseries/analysis/forecast_evaluation.py` | Tidy `(method, metric, level, value)` frame from a dict of `ForecastPanel`s |
 | `TimeSeriesDecompositions` | `src/stats_transformer/models/timeseries/decompositions.py` | Historical shock decomposition and forecast error variance decomposition |
