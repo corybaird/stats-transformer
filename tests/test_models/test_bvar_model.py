@@ -370,7 +370,7 @@ def test_bvar_hyperparameter_selection_is_deterministic_and_reproducible(include
     selected = {"lambda1": first["lambda1"]} if not include_soc else {"lambda1": first["lambda1"], "mu": first["mu"]}
     for key, value in selected.items():
         low, high = bounds[key]
-        assert 10.0 ** low < value < 10.0 ** high
+        assert 10.0 ** low <= value <= 10.0 ** high
     if include_soc:
         assert np.isfinite(first["mu"])
     else:
@@ -423,3 +423,52 @@ def test_bvar_log_ml_requires_fit_and_positive_determinants():
     model.fit(_random_walk_data(n=30))
     model.S_post = np.zeros((2, 2))
     assert model.log_marginal_likelihood() == -np.inf
+
+
+def test_bvar_selection_drops_nan_targets_and_nat_dates_like_fit():
+    df = _random_walk_data(n=50)
+    df.loc[4, "y1"] = np.nan
+    df.loc[6, "date"] = pd.NaT
+    selected = BVARModel.select_hyperparameters(
+        df,
+        ["y1", "y2"],
+        date_column="date",
+        grid={"lambda1": [0.05, 0.2]},
+        bounds_log10=(-2.0, 0.0),
+    )
+    refit = BVARModel(target_variables=["y1", "y2"], date_column="date", lambda1=selected["lambda1"], n_draws=2)
+    refit.fit(df)
+    assert selected["log_ml"] == pytest.approx(refit.log_marginal_likelihood(), rel=1e-9)
+
+
+@pytest.mark.parametrize("lambda_grid", [[0.0, 0.2], [np.nan, 0.2], [np.inf, 0.2], [-0.1, 0.2], [True, 0.2], []])
+def test_bvar_rejects_invalid_active_hyperparameter_grids(lambda_grid):
+    df = _random_walk_data(n=30)
+    with pytest.raises(ValueError, match="hyperparameter_grid"):
+        BVARModel.select_hyperparameters(df, ["y1", "y2"], grid={"lambda1": lambda_grid})
+
+
+def test_bvar_ignores_unused_mu_grid_without_soc():
+    df = _random_walk_data(n=30)
+    selected = BVARModel.select_hyperparameters(
+        df,
+        ["y1", "y2"],
+        grid={"lambda1": [0.2], "mu": [0.0, np.nan, True]},
+        bounds_log10=(-1.0, 0.0),
+    )
+    assert np.isfinite(selected["log_ml"])
+    assert selected["mu"] is None
+
+
+def test_bvar_log10_zero_bound_preserves_refit_log_ml():
+    df = _random_walk_data(n=40)
+    selected = BVARModel.select_hyperparameters(
+        df,
+        ["y1", "y2"],
+        grid={"lambda1": [1.0]},
+        bounds_log10=(0.0, 1.0),
+    )
+    assert 10.0 ** 0.0 <= selected["lambda1"] <= 10.0 ** 1.0
+    refit = BVARModel(target_variables=["y1", "y2"], date_column="date", lambda1=selected["lambda1"], n_draws=2)
+    refit.fit(df)
+    assert refit.log_marginal_likelihood() == pytest.approx(selected["log_ml"], rel=1e-9)

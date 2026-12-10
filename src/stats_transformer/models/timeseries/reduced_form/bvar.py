@@ -347,13 +347,17 @@ class BVARModel(ModelBase):
     def _selection_data(data, target_variables, date_column):
         if isinstance(data, pd.DataFrame):
             frame = data
-            if date_column and date_column in frame.columns:
-                frame = frame.sort_values(date_column)
             columns = [column for column in frame.columns if column != date_column] if target_variables is None else list(target_variables)
             missing = [column for column in columns if column not in frame.columns]
             if missing:
                 raise ValueError(f"Required columns missing: {missing}")
-            return frame[columns].dropna().to_numpy(dtype=float)
+            required_columns = list(columns)
+            if date_column and date_column in frame.columns:
+                required_columns.append(date_column)
+            frame = frame.dropna(subset=required_columns)
+            if date_column and date_column in frame.columns:
+                frame = frame.sort_values(date_column)
+            return frame[columns].to_numpy(dtype=float)
         Y = np.asarray(data, dtype=float)
         if Y.ndim != 2:
             raise ValueError("data must be a 2-dimensional array or a DataFrame")
@@ -367,22 +371,23 @@ class BVARModel(ModelBase):
             "lambda1": np.unique(np.concatenate([np.logspace(-3, 1, 9), [0.2]])),
             "mu": np.unique(np.concatenate([np.logspace(-3, 1, 9), [0.8]])),
         }
+        keys = ("lambda1", "mu") if include_soc else ("lambda1",)
         if grid is None:
-            return defaults
+            return {key: defaults[key] for key in keys}
         if not isinstance(grid, dict):
             raise ValueError("hyperparameter_grid must be a mapping of hyperparameter names to grids")
         normalized = {}
-        for key in ("lambda1", "mu"):
+        for key in keys:
             values = grid.get(key, grid.get("lambda") if key == "lambda1" else None)
             if values is None:
                 values = defaults[key]
+            raw_values = np.asarray(values, dtype=object)
+            if raw_values.size == 0 or any(isinstance(value, (bool, np.bool_)) for value in raw_values.flat):
+                raise ValueError(f"hyperparameter_grid[{key!r}] must contain only finite positive numbers")
             values = np.asarray(values, dtype=float)
-            values = values[np.isfinite(values) & (values > 0)]
-            if values.size == 0:
-                raise ValueError(f"hyperparameter_grid[{key!r}] must contain a finite positive value")
+            if not np.isfinite(values).all() or (values <= 0).any():
+                raise ValueError(f"hyperparameter_grid[{key!r}] must contain only finite positive numbers")
             normalized[key] = np.unique(values)
-        if not include_soc:
-            normalized.pop("mu")
         return normalized
 
     @staticmethod
@@ -421,9 +426,9 @@ class BVARModel(ModelBase):
         return np.unique(10.0 ** log_values)
 
     @staticmethod
-    def _strictly_within_log10(value, bounds):
+    def _clip_log10(value, bounds):
         low, high = bounds
-        return float(np.clip(value, np.nextafter(low, high), np.nextafter(high, low)))
+        return float(np.clip(value, low, high))
 
     @classmethod
     def select_hyperparameters(cls, data, target_variables, date_column=None, lags=1, lambda2=0.5, lambda3=1.0, lambda4=100.0, include_soc=False, grid=None, bounds_log10=None):
@@ -461,13 +466,13 @@ class BVARModel(ModelBase):
             method="L-BFGS-B",
             bounds=[bounds[key] for key in keys],
         )
-        candidate_log10 = tuple(cls._strictly_within_log10(value, bounds[key]) for value, key in zip(result.x, keys))
+        candidate_log10 = tuple(cls._clip_log10(value, bounds[key]) for value, key in zip(result.x, keys))
         candidate = tuple(10.0 ** value for value in candidate_log10)
         candidate_log_ml = evaluate(candidate)
         if result.success and np.isfinite(candidate_log_ml) and candidate_log_ml >= best_log_ml:
             selected, selected_log_ml = candidate, candidate_log_ml
         else:
-            selected_log10 = tuple(cls._strictly_within_log10(value, bounds[key]) for value, key in zip(np.log10(best_values), keys))
+            selected_log10 = tuple(cls._clip_log10(value, bounds[key]) for value, key in zip(np.log10(best_values), keys))
             selected = tuple(10.0 ** value for value in selected_log10)
             selected_log_ml = evaluate(selected)
 
