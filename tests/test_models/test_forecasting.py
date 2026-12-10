@@ -65,3 +65,52 @@ def test_forecast_evaluator_rolling_origin():
     assert len(rmse) == 2
     assert np.all(rmse >= 0)
 
+
+def _bvar_rolling_data():
+    rng = np.random.default_rng(42)
+    return pd.DataFrame(rng.normal(size=(30, 2)), columns=["y1", "y2"])
+
+
+def test_forecast_evaluator_rolling_origin_bvar():
+    from stats_transformer.models.timeseries.analysis.forecast_evaluation import RollingOriginEvaluator
+    from stats_transformer.models.timeseries.reduced_form.bvar import BVARModel
+
+    rmse = RollingOriginEvaluator.evaluate_rolling_origin(
+        model_class=BVARModel,
+        df=_bvar_rolling_data(),
+        initial_train_size=25,
+        steps=2,
+        target_variables=["y1", "y2"],
+        lags=1,
+        n_draws=25,
+    )
+
+    assert rmse.shape == (2,)
+    assert np.isfinite(rmse).all()
+    assert (rmse >= 0).all()
+
+
+def test_forecast_evaluator_rolling_origin_bvar_callable():
+    from stats_transformer.models.timeseries.analysis.forecast_evaluation import RollingOriginEvaluator
+    from stats_transformer.models.timeseries.reduced_form.bvar import BVARModel
+
+    for return_tuple in (True, False):
+        def forecaster(model, train_df, steps):
+            result = model.forecast(train_df[model.target_variables], steps=steps, seed=123)
+            return result if return_tuple else result[0]
+
+        rmse = RollingOriginEvaluator.evaluate_rolling_origin(
+            model_class=BVARModel,
+            df=_bvar_rolling_data(),
+            initial_train_size=25,
+            steps=2,
+            forecaster=forecaster,
+            target_variables=["y1", "y2"],
+            lags=1,
+            n_draws=25,
+        )
+
+        assert rmse.shape == (2,)
+        assert np.isfinite(rmse).all()
+        assert (rmse >= 0).all()
+

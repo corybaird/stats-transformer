@@ -25,7 +25,7 @@ class RollingOriginEvaluator:
         return np.mean(np.abs(np.asarray(actual) - np.asarray(predicted)), axis=0)
 
     @classmethod
-    def evaluate_rolling_origin(cls, model_class, df, initial_train_size, steps, metric="rmse", **model_kwargs):
+    def evaluate_rolling_origin(cls, model_class, df, initial_train_size, steps, metric="rmse", forecaster=None, **model_kwargs):
         """
         Performs rolling-origin forecast evaluation.
         
@@ -34,6 +34,7 @@ class RollingOriginEvaluator:
         initial_train_size: Number of observations to use for the first training window.
         steps: Forecast horizon for each roll.
         metric: 'rmse' or 'mae'.
+        forecaster: Optional callable receiving (model, train_df, steps).
         model_kwargs: Additional arguments to pass to the model constructor.
         
         Returns:
@@ -53,13 +54,16 @@ class RollingOriginEvaluator:
             model.fit(train_df)
             
             # Forecast
-            from stats_transformer.models.timeseries.reduced_form.forecasting import VARForecaster
-            forecaster = VARForecaster(model.model)
-            
-            # The history for the forecaster is the end of the training data
             y_hist = train_df[model.target_variables].values
-            
-            point_fc, _, _ = forecaster.forecast(y_hist, steps=steps)
+            if forecaster is not None:
+                forecast_result = forecaster(model, train_df, steps)
+            elif callable(getattr(model, "forecast", None)):
+                forecast_result = model.forecast(y_hist, steps=steps)
+            else:
+                from stats_transformer.models.timeseries.reduced_form.forecasting import VARForecaster
+                forecast_result = VARForecaster(model.model).forecast(y_hist, steps=steps)
+
+            point_fc = forecast_result[0] if isinstance(forecast_result, tuple) else forecast_result
             actual = test_df[model.target_variables].values
             
             if metric == "rmse":
