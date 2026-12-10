@@ -63,7 +63,7 @@ Forecast evaluation (`analysis/forecast_evaluation.py`): CRPS, pinball, ACE, PIP
 | Reference | Why not |
 | --- | --- |
 | MATLAB `lp_jt2025`, `lpiv_jt2025` | paper spec uses long differences and lagged controls; `cumulative="diff"` and `lags` now cover both, but no wrapper test has been written yet |
-| MATLAB `bvar_kl_minnesota` | Litterman fixed-Sigma prior; `BVARModel` uses a natural-conjugate prior |
+| MATLAB `bvar_kl_minnesota` | Litterman fixed-Sigma prior; this is distinct from `BVARModel`'s natural-conjugate NIW + SoC prior and GLP log marginal likelihood, for which no external parity fixture is recorded yet |
 | MATLAB `svar_keating` | Keating (1992) model with an equality restriction; MATLAB only, Stata and R did not converge |
 | MATLAB `gk2015_short`, `sw2001_short` | Cholesky SVAR outputs; no wrapper test written yet |
 

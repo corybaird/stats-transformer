@@ -1,8 +1,9 @@
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import invwishart
 from statsmodels.tsa.api import VAR
-from stats_transformer.models.timeseries.reduced_form.bvar import BVARModel, minnesota_prior_moments
+from stats_transformer.models.timeseries.reduced_form.bvar import BVARModel, _log_multivariate_gamma, minnesota_prior_moments
 from examples.academic.jarocinski_karadi_2020 import JarocinskiKaradi2020Replication
 
 def _simulate_var(seed=42, n=300, n_vars=3, p=2):
@@ -211,3 +212,263 @@ def test_jarocinski_karadi_2020_replication():
     assert "metrics" in result
     assert result["classification"] in ("information shock (mp1 and sp500 co-move)", "monetary policy shock (mp1 and sp500 move oppositely)")
     assert not result["irf_sp500_to_mp1"].empty
+
+
+def _random_walk_data(seed=3, n=80):
+    rng = np.random.default_rng(seed)
+    Y = 1000.0 + np.cumsum(rng.normal(0.0, 1.0, (n, 2)), axis=0)
+    df = pd.DataFrame(Y, columns=["y1", "y2"])
+    df["date"] = pd.date_range("2000-01-01", periods=n, freq="D")
+    return df
+
+
+def _mniw_log_density(B, Sigma, B_mean, V, S, nu):
+    n_vars, k = B.shape[1], B.shape[0]
+    D = B - B_mean
+    V_inv, Sigma_inv = np.linalg.inv(V), np.linalg.inv(Sigma)
+    log_p_sigma = (
+        0.5 * nu * np.log(np.linalg.det(S))
+        - 0.5 * nu * n_vars * np.log(2.0)
+        - _log_multivariate_gamma(0.5 * nu, n_vars)
+        - 0.5 * (nu + n_vars + 1) * np.log(np.linalg.det(Sigma))
+        - 0.5 * np.trace(S @ Sigma_inv)
+    )
+    log_p_B = (
+        -0.5 * k * n_vars * np.log(2.0 * np.pi)
+        - 0.5 * n_vars * np.log(np.linalg.det(V))
+        - 0.5 * k * np.log(np.linalg.det(Sigma))
+        - 0.5 * np.trace(Sigma_inv @ D.T @ V_inv @ D)
+    )
+    return log_p_sigma + log_p_B
+
+
+def _var_log_likelihood(X, y, B, Sigma):
+    E = y - X @ B
+    T, n_vars = y.shape
+    return (
+        -0.5 * n_vars * T * np.log(2.0 * np.pi)
+        - 0.5 * T * np.log(np.linalg.det(Sigma))
+        - 0.5 * np.trace(np.linalg.inv(Sigma) @ E.T @ E)
+    )
+
+
+@pytest.mark.parametrize("mu", [None, 0.8])
+def test_bvar_glp_log_ml_matches_brute_force_bayes_identity(mu):
+    df, _ = _simulate_var(seed=11, n=100)
+    targets = ["y1", "y2", "y3"]
+    model = BVARModel(target_variables=targets, date_column="date", lags=2, mu=mu, n_draws=2)
+    model.fit(df)
+    Y = df[targets].to_numpy(dtype=float)
+    y, X = model._build_design_matrices(Y, model.lags)
+    V_0 = np.linalg.inv(model.V_0_inv)
+    V_post = np.linalg.inv(model.V_post_inv)
+    E = y - X @ model.posterior_B_mean
+
+    identities = []
+    for seed in (1, 2):
+        rng = np.random.default_rng(seed)
+        B = model.posterior_B_mean + 0.2 * rng.standard_normal(model.posterior_B_mean.shape)
+        W = rng.standard_normal((model.n_vars, model.n_vars))
+        Sigma = 0.25 * E.T @ E + W @ W.T
+        log_prior = _mniw_log_density(B, Sigma, model.B_0, V_0, model.S_0, model.nu_0)
+        log_post = _mniw_log_density(B, Sigma, model.posterior_B_mean, V_post, model.S_post, model.nu_post)
+        identities.append(log_prior + _var_log_likelihood(X, y, B, Sigma) - log_post)
+
+    assert identities[0] == pytest.approx(identities[1], abs=1e-8)
+    assert identities[0] == pytest.approx(model.log_marginal_likelihood(), abs=1e-8)
+    assert identities[1] == pytest.approx(model.log_marginal_likelihood(), abs=1e-8)
+    assert model.get_model_metrics()["mu"] == mu
+    assert model.get_model_metrics()["log_marginal_likelihood"] == model.log_marginal_likelihood()
+
+
+def test_bvar_log_ml_prefers_tight_random_walk_prior():
+    rng = np.random.default_rng(3)
+    Y = np.zeros((60, 2))
+    for t in range(1, 60):
+        Y[t] = Y[t - 1] + 0.05 + 0.3 * rng.standard_normal(2)
+    df = pd.DataFrame(Y, columns=["y1", "y2"])
+    targets = ["y1", "y2"]
+    for rows in (60, 10):
+        tight = BVARModel(target_variables=targets, lambda1=0.01, mu=1.0, n_draws=2)
+        diffuse = BVARModel(target_variables=targets, lambda1=10.0, mu=10.0, n_draws=2)
+        tight.fit(df.iloc[:rows])
+        diffuse.fit(df.iloc[:rows])
+        assert np.isfinite(tight.log_marginal_likelihood())
+        assert np.isfinite(diffuse.log_marginal_likelihood())
+        assert tight.log_marginal_likelihood() > diffuse.log_marginal_likelihood()
+
+
+def test_bvar_soc_dummy_structure_and_tight_limit():
+    df = _random_walk_data()
+    targets = ["y1", "y2"]
+    model = BVARModel(target_variables=targets, date_column="date", lags=2, lambda1=1e4, mu=1e-4, n_draws=2)
+    model.fit(df)
+    y, X = model._build_design_matrices(df[targets].to_numpy(dtype=float), 2)
+    y_bar = y.mean(axis=0)
+    expected_X = np.zeros((2, 5))
+    expected_X[:, 1:] = np.concatenate([np.diag(y_bar / 1e-4)] * 2, axis=1)
+
+    np.testing.assert_allclose(model.X_soc, expected_X)
+    np.testing.assert_allclose(model.Y_soc, np.diag(y_bar / 1e-4))
+    assert model.X_soc.shape == (2, 5)
+    assert model.Y_soc.shape == (2, 2)
+    assert np.all(model.X_soc[:, 0] == 0.0)
+    lag_sum = model.posterior_B_mean[1:].reshape(2, 2, 2).sum(axis=0)
+    np.testing.assert_allclose(lag_sum, np.eye(2), atol=1e-3, rtol=0)
+    assert np.std(y - X @ model.posterior_B_mean) < 10.0
+    assert np.isfinite(model.posterior_B_mean[0]).all()
+
+    disabled = BVARModel(target_variables=targets, date_column="date", n_draws=2)
+    disabled.fit(df)
+    assert disabled.X_soc is None and disabled.Y_soc is None
+
+
+def test_bvar_disabled_glp_options_reproduce_legacy_posterior_and_draws():
+    df, _ = _simulate_var(seed=42, n=100)
+    targets = ["y1", "y2", "y3"]
+    model = BVARModel(target_variables=targets, date_column="date", lags=2, n_draws=20)
+    model.fit(df)
+    Y = df[targets].to_numpy(dtype=float)
+    y, X = model._build_design_matrices(Y, 2)
+    sigma_hat = model._ar1_residual_std(Y)
+    Lambda_prior, V_prior = minnesota_prior_moments(3, 2, sigma_hat, 0.2, 0.5, 1.0, 100.0)
+    V_prior_inv = np.linalg.inv(V_prior)
+    V_post_inv = V_prior_inv + X.T @ X
+    V_post = np.linalg.inv(V_post_inv)
+    B_post = V_post @ (V_prior_inv @ Lambda_prior + X.T @ y)
+    S_post = np.diag(sigma_hat ** 2) + y.T @ y + Lambda_prior.T @ V_prior_inv @ Lambda_prior - B_post.T @ V_post_inv @ B_post
+    S_post = 0.5 * (S_post + S_post.T)
+
+    np.testing.assert_allclose(model.posterior_B_mean, B_post, atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(model.posterior_V, V_post, atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(model.posterior_S, S_post, atol=1e-12, rtol=1e-12)
+    assert model.posterior_nu == 3 + 2 + y.shape[0]
+
+    rng = np.random.default_rng(42)
+    Sigma_draws = invwishart.rvs(df=3 + 2 + y.shape[0], scale=S_post, size=20, random_state=rng)
+    B_draws = np.zeros((20, X.shape[1], 3))
+    chol_V = np.linalg.cholesky(V_post)
+    for d in range(20):
+        Z = rng.standard_normal((X.shape[1], 3))
+        B_draws[d] = B_post + chol_V @ Z @ np.linalg.cholesky(Sigma_draws[d]).T
+    np.testing.assert_allclose(model.Sigma_draws, Sigma_draws, atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(model.B_draws, B_draws, atol=1e-12, rtol=1e-12)
+
+
+@pytest.mark.parametrize("include_soc", [False, True])
+def test_bvar_hyperparameter_selection_is_deterministic_and_reproducible(include_soc):
+    df = _random_walk_data(n=60)
+    targets = ["y1", "y2"]
+    grid = {"lambda1": [0.01, 0.2, 1.0], "mu": [0.1, 0.8, 5.0]}
+    bounds = {"lambda1": (-2.0, 1.0), "mu": (-2.0, 1.0)}
+    kwargs = {"grid": grid, "bounds_log10": bounds, "include_soc": include_soc}
+    first = BVARModel.select_hyperparameters(df, targets, date_column="date", **kwargs)
+    second = BVARModel.select_hyperparameters(df, targets, date_column="date", **kwargs)
+
+    assert first == second
+    assert first["log_ml"] >= first["grid_best_log_ml"] - 1e-9
+    selected = {"lambda1": first["lambda1"]} if not include_soc else {"lambda1": first["lambda1"], "mu": first["mu"]}
+    for key, value in selected.items():
+        low, high = bounds[key]
+        assert 10.0 ** low <= value <= 10.0 ** high
+    if include_soc:
+        assert np.isfinite(first["mu"])
+    else:
+        assert first["mu"] is None
+
+    default = BVARModel(target_variables=targets, date_column="date", lambda1=0.2, mu=0.8 if include_soc else None, n_draws=2)
+    default.fit(df)
+    assert first["log_ml"] >= default.log_marginal_likelihood() - 1e-8
+    refit = BVARModel(target_variables=targets, date_column="date", n_draws=2, **selected)
+    refit.fit(df)
+    assert refit.log_marginal_likelihood() == pytest.approx(first["log_ml"], abs=1e-8)
+
+
+@pytest.mark.parametrize("mu", [None, 0.8])
+def test_bvar_fit_can_optimize_hyperparameters(mu):
+    df = _random_walk_data(n=50)
+    model = BVARModel(
+        target_variables=["y1", "y2"],
+        date_column="date",
+        mu=mu,
+        optimize_hyperparameters=True,
+        hyperparameter_grid={"lambda1": [0.05, 0.2], "mu": [0.2, 0.8]},
+        hyperparameter_bounds={"lambda1": (-2.0, 0.0), "mu": (-2.0, 0.0)},
+        n_draws=2,
+    )
+    model.fit(df)
+    selection = model.hyperparameter_selection
+    assert model.lambda1 == selection["lambda1"]
+    assert model.mu == selection["mu"]
+    assert model.log_marginal_likelihood() == pytest.approx(selection["log_ml"], abs=1e-8)
+
+
+@pytest.mark.parametrize("mu", [0, -1, np.nan, np.inf, -np.inf, True, False, "0.2"])
+def test_bvar_rejects_invalid_mu(mu):
+    with pytest.raises(ValueError, match="mu"):
+        BVARModel(target_variables=["y1", "y2"], mu=mu)
+
+
+@pytest.mark.parametrize("bounds", [(0, 0), (1, -1), (np.nan, 1), (-np.inf, 1), (0, np.inf), (True, 1)])
+def test_bvar_rejects_invalid_hyperparameter_bounds(bounds):
+    df = _random_walk_data(n=30)
+    with pytest.raises(ValueError, match="bounds_log10"):
+        BVARModel.select_hyperparameters(df, ["y1", "y2"], grid={"lambda1": [0.2]}, bounds_log10=bounds)
+
+
+def test_bvar_log_ml_requires_fit_and_positive_determinants():
+    model = BVARModel(target_variables=["y1", "y2"], n_draws=2)
+    with pytest.raises(ValueError, match="Model not trained"):
+        model.log_marginal_likelihood()
+    model.fit(_random_walk_data(n=30))
+    model.S_post = np.zeros((2, 2))
+    assert model.log_marginal_likelihood() == -np.inf
+
+
+def test_bvar_selection_drops_nan_targets_and_nat_dates_like_fit():
+    df = _random_walk_data(n=50)
+    df.loc[4, "y1"] = np.nan
+    df.loc[6, "date"] = pd.NaT
+    selected = BVARModel.select_hyperparameters(
+        df,
+        ["y1", "y2"],
+        date_column="date",
+        grid={"lambda1": [0.05, 0.2]},
+        bounds_log10=(-2.0, 0.0),
+    )
+    refit = BVARModel(target_variables=["y1", "y2"], date_column="date", lambda1=selected["lambda1"], n_draws=2)
+    refit.fit(df)
+    assert selected["log_ml"] == pytest.approx(refit.log_marginal_likelihood(), rel=1e-9)
+
+
+@pytest.mark.parametrize("lambda_grid", [[0.0, 0.2], [np.nan, 0.2], [np.inf, 0.2], [-0.1, 0.2], [True, 0.2], []])
+def test_bvar_rejects_invalid_active_hyperparameter_grids(lambda_grid):
+    df = _random_walk_data(n=30)
+    with pytest.raises(ValueError, match="hyperparameter_grid"):
+        BVARModel.select_hyperparameters(df, ["y1", "y2"], grid={"lambda1": lambda_grid})
+
+
+def test_bvar_ignores_unused_mu_grid_without_soc():
+    df = _random_walk_data(n=30)
+    selected = BVARModel.select_hyperparameters(
+        df,
+        ["y1", "y2"],
+        grid={"lambda1": [0.2], "mu": [0.0, np.nan, True]},
+        bounds_log10=(-1.0, 0.0),
+    )
+    assert np.isfinite(selected["log_ml"])
+    assert selected["mu"] is None
+
+
+def test_bvar_log10_zero_bound_preserves_refit_log_ml():
+    df = _random_walk_data(n=40)
+    selected = BVARModel.select_hyperparameters(
+        df,
+        ["y1", "y2"],
+        grid={"lambda1": [1.0]},
+        bounds_log10=(0.0, 1.0),
+    )
+    assert 10.0 ** 0.0 <= selected["lambda1"] <= 10.0 ** 1.0
+    refit = BVARModel(target_variables=["y1", "y2"], date_column="date", lambda1=selected["lambda1"], n_draws=2)
+    refit.fit(df)
+    assert refit.log_marginal_likelihood() == pytest.approx(selected["log_ml"], rel=1e-9)
