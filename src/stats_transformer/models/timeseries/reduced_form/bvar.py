@@ -151,8 +151,15 @@ class BVARModel(ModelBase):
         y = np.asarray(y, dtype=float)
         if y.ndim != 2 or y.shape[0] < self.lags or y.shape[1] != self.n_vars:
             raise ValueError(f"y must have at least {self.lags} rows and {self.n_vars} columns")
+        if not np.isfinite(y[-self.lags:]).all():
+            raise ValueError("y must contain only finite values")
 
-        rng = np.random.default_rng(np.random.SeedSequence([self.seed, 1])) if seed is None else np.random.default_rng(seed)
+        if seed is not None:
+            rng = np.random.default_rng(seed)
+        elif self.seed is None:
+            rng = np.random.default_rng()
+        else:
+            rng = np.random.default_rng(np.random.SeedSequence([self.seed, 1]))
         p = self.lags
         draws = np.empty((self.n_draws, steps, self.n_vars))
         for d in range(self.n_draws):

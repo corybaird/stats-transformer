@@ -64,7 +64,12 @@ class RollingOriginEvaluator:
                 forecast_result = VARForecaster(model.model).forecast(y_hist, steps=steps)
 
             point_fc = forecast_result[0] if isinstance(forecast_result, tuple) else forecast_result
+            point_fc = np.asarray(point_fc, dtype=float)
             actual = test_df[model.target_variables].values
+            if point_fc.ndim == 1 and actual.shape[1] == 1:
+                point_fc = point_fc[:, None]
+            if point_fc.shape != actual.shape:
+                raise ValueError(f"Forecast shape {point_fc.shape} does not match actual shape {actual.shape}")
             
             if metric == "rmse":
                 err = cls.calculate_rmse(actual, point_fc)

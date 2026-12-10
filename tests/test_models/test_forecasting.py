@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 from statsmodels.tsa.vector_ar.var_model import VAR
 from stats_transformer.models.timeseries.reduced_form.forecasting import VARForecaster
 
@@ -113,4 +114,38 @@ def test_forecast_evaluator_rolling_origin_bvar_callable():
         assert rmse.shape == (2,)
         assert np.isfinite(rmse).all()
         assert (rmse >= 0).all()
+
+
+def test_forecast_evaluator_validates_single_target_forecast_shape():
+    from stats_transformer.models.timeseries.analysis.forecast_evaluation import RollingOriginEvaluator
+
+    class SingleTargetModel:
+        def __init__(self):
+            self.target_variables = ["y1"]
+
+        def fit(self, train_df):
+            pass
+
+    def one_dimensional_forecaster(model, train_df, steps):
+        return np.zeros(steps)
+
+    def two_dimensional_forecaster(model, train_df, steps):
+        return np.zeros((steps, 1))
+
+    def mismatched_list_forecaster(model, train_df, steps):
+        return [np.zeros((steps, 1))] * 3
+
+    kwargs = {
+        "model_class": SingleTargetModel,
+        "df": _bvar_rolling_data()[["y1"]],
+        "initial_train_size": 25,
+        "steps": 2,
+    }
+    rmse_1d = RollingOriginEvaluator.evaluate_rolling_origin(forecaster=one_dimensional_forecaster, **kwargs)
+    rmse_2d = RollingOriginEvaluator.evaluate_rolling_origin(forecaster=two_dimensional_forecaster, **kwargs)
+
+    assert rmse_1d.shape == rmse_2d.shape == (1,)
+    np.testing.assert_allclose(rmse_1d, rmse_2d)
+    with pytest.raises(ValueError, match="Forecast shape"):
+        RollingOriginEvaluator.evaluate_rolling_origin(forecaster=mismatched_list_forecaster, **kwargs)
 

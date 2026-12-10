@@ -99,6 +99,22 @@ def test_bvar_forecasts_are_reproducible_and_preserve_posterior_draws(lags):
         assert (np.linalg.eigvalsh(sigma) > 0).all()
 
 
+def test_bvar_forecast_allows_unseeded_model():
+    df, _ = _simulate_var(n=80)
+    model = BVARModel(target_variables=["y1", "y2", "y3"], date_column="date", lags=2, n_draws=10, seed=None)
+    model.fit(df)
+
+    draws = model.forecast_draws(steps=2)
+    point, lower, upper = model.forecast(steps=2)
+
+    assert draws.shape == (10, 2, 3)
+    assert point.shape == lower.shape == upper.shape == (2, 3)
+    assert np.isfinite(draws).all()
+    assert np.isfinite(point).all()
+    assert np.isfinite(lower).all()
+    assert np.isfinite(upper).all()
+
+
 def test_bvar_forecast_input_validation():
     targets = ["y1", "y2", "y3"]
     unfitted = BVARModel(target_variables=targets, lags=2, n_draws=5)
@@ -117,6 +133,11 @@ def test_bvar_forecast_input_validation():
         model.forecast_draws(y=np.ones((2, 2)))
     with pytest.raises(ValueError, match="y must"):
         model.forecast_draws(y=np.ones(2))
+    for non_finite in (np.nan, np.inf):
+        y = np.ones((2, 3))
+        y[-1, 0] = non_finite
+        with pytest.raises(ValueError, match="finite"):
+            model.forecast_draws(y=y)
     for alpha in (0, 1, -0.1, 1.1):
         with pytest.raises(ValueError, match="alpha"):
             model.forecast(alpha=alpha)
