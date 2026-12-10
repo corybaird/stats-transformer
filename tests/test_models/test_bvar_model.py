@@ -67,6 +67,95 @@ def test_bvar_posterior_draws_have_expected_shape():
         eigvals = np.linalg.eigvalsh(sigma)
         assert (eigvals > 0).all()
 
+
+@pytest.mark.parametrize("lags", [1, 2])
+def test_bvar_forecasts_are_reproducible_and_preserve_posterior_draws(lags):
+    df, Y = _simulate_var(n=120)
+    targets = ["y1", "y2", "y3"]
+    model = BVARModel(target_variables=targets, date_column="date", lags=lags, n_draws=40)
+    model.fit(df)
+    B_draws = model.B_draws.copy()
+    Sigma_draws = model.Sigma_draws.copy()
+
+    draws = model.forecast_draws(steps=4, seed=123)
+    same_draws = model.forecast_draws(y=df[targets], steps=4, seed=123)
+    different_draws = model.forecast_draws(y=Y, steps=4, seed=124)
+    point, lower, upper = model.forecast(y=Y, steps=4, seed=123)
+
+    assert draws.shape == (40, 4, 3)
+    assert point.shape == lower.shape == upper.shape == (4, 3)
+    assert np.isfinite(draws).all()
+    assert np.isfinite(point).all()
+    assert np.isfinite(lower).all()
+    assert np.isfinite(upper).all()
+    assert (lower <= upper).all()
+    np.testing.assert_array_equal(draws, same_draws)
+    assert not np.array_equal(draws, different_draws)
+    np.testing.assert_allclose(point, draws.mean(axis=0))
+    np.testing.assert_array_equal(model.B_draws, B_draws)
+    np.testing.assert_array_equal(model.Sigma_draws, Sigma_draws)
+    for sigma in model.Sigma_draws:
+        np.testing.assert_allclose(sigma, sigma.T)
+        assert (np.linalg.eigvalsh(sigma) > 0).all()
+
+
+def test_bvar_forecast_allows_unseeded_model():
+    df, _ = _simulate_var(n=80)
+    model = BVARModel(target_variables=["y1", "y2", "y3"], date_column="date", lags=2, n_draws=10, seed=None)
+    model.fit(df)
+
+    draws = model.forecast_draws(steps=2)
+    point, lower, upper = model.forecast(steps=2)
+
+    assert draws.shape == (10, 2, 3)
+    assert point.shape == lower.shape == upper.shape == (2, 3)
+    assert np.isfinite(draws).all()
+    assert np.isfinite(point).all()
+    assert np.isfinite(lower).all()
+    assert np.isfinite(upper).all()
+
+
+def test_bvar_forecast_input_validation():
+    targets = ["y1", "y2", "y3"]
+    unfitted = BVARModel(target_variables=targets, lags=2, n_draws=5)
+    with pytest.raises(ValueError, match="Model not trained"):
+        unfitted.forecast_draws()
+
+    df, _ = _simulate_var(n=80)
+    model = BVARModel(target_variables=targets, date_column="date", lags=2, n_draws=5)
+    model.fit(df)
+    for steps in (0, -1, 1.5, "2", True):
+        with pytest.raises(ValueError, match="steps"):
+            model.forecast_draws(steps=steps)
+    with pytest.raises(ValueError, match="y must"):
+        model.forecast_draws(y=np.ones((1, 3)))
+    with pytest.raises(ValueError, match="y must"):
+        model.forecast_draws(y=np.ones((2, 2)))
+    with pytest.raises(ValueError, match="y must"):
+        model.forecast_draws(y=np.ones(2))
+    for non_finite in (np.nan, np.inf):
+        y = np.ones((2, 3))
+        y[-1, 0] = non_finite
+        with pytest.raises(ValueError, match="finite"):
+            model.forecast_draws(y=y)
+    for alpha in (0, 1, -0.1, 1.1):
+        with pytest.raises(ValueError, match="alpha"):
+            model.forecast(alpha=alpha)
+
+
+def test_bvar_posterior_predictive_mean_matches_var_under_loose_prior():
+    df, Y = _simulate_var()
+    model = BVARModel(target_variables=["y1", "y2", "y3"], date_column="date", lags=2, lambda1=1e6, lambda2=1.0, lambda3=1.0, lambda4=1e6, n_draws=2000)
+    model.fit(df)
+
+    point, _, _ = model.forecast(y=Y, steps=3, seed=123)
+    expected = VAR(Y).fit(2).forecast(Y[-2:], steps=3)
+
+    # With 2,000 draws, 0.15 is a loose Monte Carlo tolerance that also
+    # accommodates the small posterior-versus-OLS parameter difference.
+    np.testing.assert_allclose(point, expected, atol=0.15, rtol=0)
+
+
 def test_bvar_minnesota_prior_variance_matches_hand_computation():
     # Kadiyala & Karlsson (1997) natural-conjugate form: each equation's
     # coefficient prior covariance is sigma_i^2 * V, so the Minnesota

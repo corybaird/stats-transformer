@@ -139,6 +139,50 @@ class BVARModel(ModelBase):
             chol_Sigma = np.linalg.cholesky(Sigma_d)
             self.B_draws[d] = self.posterior_B_mean + chol_V @ Z @ chol_Sigma.T
 
+    def forecast_draws(self, y=None, steps=10, seed=None):
+        """Simulate posterior-predictive forecasts from the fitted BVAR."""
+        if self.B_draws is None or self.Sigma_draws is None:
+            raise ValueError("Model not trained")
+        if isinstance(steps, (bool, np.bool_)) or not isinstance(steps, (int, np.integer)) or steps < 1:
+            raise ValueError("steps must be a positive integer")
+
+        if y is None:
+            y = self.df_clean[self.target_variables]
+        y = np.asarray(y, dtype=float)
+        if y.ndim != 2 or y.shape[0] < self.lags or y.shape[1] != self.n_vars:
+            raise ValueError(f"y must have at least {self.lags} rows and {self.n_vars} columns")
+        if not np.isfinite(y[-self.lags:]).all():
+            raise ValueError("y must contain only finite values")
+
+        if seed is not None:
+            rng = np.random.default_rng(seed)
+        elif self.seed is None:
+            rng = np.random.default_rng()
+        else:
+            rng = np.random.default_rng(np.random.SeedSequence([self.seed, 1]))
+        p = self.lags
+        draws = np.empty((self.n_draws, steps, self.n_vars))
+        for d in range(self.n_draws):
+            B = self.B_draws[d]
+            chol_Sigma = np.linalg.cholesky(self.Sigma_draws[d])
+            history = np.empty((p + steps, self.n_vars))
+            history[:p] = y[-p:]
+            for h in range(steps):
+                lagged = history[h : h + p][::-1].reshape(-1)
+                history[p + h] = B[0] + lagged @ B[1:] + chol_Sigma @ rng.standard_normal(self.n_vars)
+            draws[d] = history[p:]
+        return draws
+
+    def forecast(self, y=None, steps=10, alpha=0.05, seed=None):
+        """Return posterior-predictive mean forecasts and credible intervals."""
+        if not 0 < alpha < 1:
+            raise ValueError("alpha must be between 0 and 1")
+        draws = self.forecast_draws(y=y, steps=steps, seed=seed)
+        point = np.mean(draws, axis=0)
+        lower = np.quantile(draws, alpha / 2.0, axis=0)
+        upper = np.quantile(draws, 1.0 - alpha / 2.0, axis=0)
+        return point, lower, upper
+
     def get_summary(self):
         """Return a text summary of the fitted model."""
         if self.model is None:
